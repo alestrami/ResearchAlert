@@ -1,6 +1,5 @@
 name: 3DGS weekly radar
 
-# QUANDO parte
 on:
   schedule:
     # cron di GitHub e' in UTC e NON segue l'ora legale.
@@ -8,7 +7,6 @@ on:
     - cron: "0 7 * * 1"        # ogni lunedi'
   workflow_dispatch:            # bottone "Run workflow" per lanciarlo a mano
 
-# serve per poter ricommittare report + stato nel repo
 permissions:
   contents: write
 
@@ -28,17 +26,19 @@ jobs:
         run: pip install pyyaml
 
       - name: Run radar
+        id: radar
         run: |
           mkdir -p reports
-          python gs_radar.py \
-            --days 8 \
-            --out "reports/3dgs-$(date +%F).md" \
-            --state gs_state.json
+          OUT="reports/3dgs-$(date +%F).md"
+          python gs_radar.py --days 8 --out "$OUT" --state gs_state.json | tee run.log
+          COUNT=$(grep -oE 'NEW_COUNT=[0-9]+' run.log | grep -oE '[0-9]+' | tail -1)
+          echo "report=$OUT"        >> "$GITHUB_OUTPUT"
+          echo "count=${COUNT:-0}"  >> "$GITHUB_OUTPUT"
 
       - name: Commit report & state
         run: |
           git config user.name  "gs-radar-bot"
-          git config user.email "actions@users.noreflog.github.com"
+          git config user.email "actions@users.noreply.github.com"
           git add reports gs_state.json
           if git diff --cached --quiet; then
             echo "Niente di nuovo questa settimana, nessun commit."
@@ -46,3 +46,22 @@ jobs:
             git commit -m "radar: $(date +%F)"
             git push
           fi
+
+      # Notifica Telegram, solo se ci sono novita' (count > 0).
+      # Servono due secret nel repo:
+      #   TG_BOT_TOKEN  -> il token dato da @BotFather
+      #   TG_CHAT_ID    -> il tuo chat ID (da @userinfobot)
+      - name: Telegram notify
+        if: steps.radar.outputs.count != '0'
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID:   ${{ secrets.TG_CHAT_ID }}
+          COUNT:        ${{ steps.radar.outputs.count }}
+          REPORT:       ${{ steps.radar.outputs.report }}
+        run: |
+          CAPTION="📡 3DGS Radar — ${COUNT} nuovi paper questa settimana ($(date +%F)). Report completo in allegato."
+          curl -sS --fail \
+            -F chat_id="${TG_CHAT_ID}" \
+            -F document=@"${REPORT}" \
+            -F caption="${CAPTION}" \
+            "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument"
