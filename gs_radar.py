@@ -21,6 +21,7 @@ Cron sett.:  0 9 * * 1  cd /path && python gs_radar.py --days 7 --out report.md
 
 import argparse
 import datetime as dt
+import html
 import json
 import os
 import re
@@ -279,6 +280,13 @@ def origine_str(p):
     return f"arXiv (preprint) · {p.get('date') or year}".strip(" ·")
 
 
+def venues_by_recency(by_venue):
+    """Ordina i gruppi-venue dal piu' recente (paper piu' nuovo) al piu' vecchio."""
+    def newest(v):
+        return max((p.get("date") or "" for p in by_venue[v]), default="")
+    return sorted(by_venue, key=newest, reverse=True)
+
+
 def render(papers, days):
     by_venue = {}
     for p in papers:
@@ -296,11 +304,11 @@ def render(papers, days):
         return "\n".join(lines)
 
     # indice rapido in cima
-    for venue in sorted(by_venue, key=venue_sort_key):
+    for venue in venues_by_recency(by_venue):
         lines.append(f"- {venue}: {len(by_venue[venue])}")
     lines.append("")
 
-    for venue in sorted(by_venue, key=venue_sort_key):
+    for venue in venues_by_recency(by_venue):
         items = sorted(by_venue[venue], key=lambda x: x.get("date") or "", reverse=True)
         lines.append(f"## {venue}  ({len(items)})")
         lines.append("")
@@ -347,6 +355,15 @@ VENUE_MODE = "all"
 MAJOR_VENUES = {"CVPR", "ICCV", "ECCV", "NeurIPS", "ICLR", "ICML",
                 "SIGGRAPH", "SIGGRAPH Asia"}
 INCLUDE_PREPRINTS = True
+MIN_YEAR = 2025          # tieni solo paper dal 2025 in poi (None = nessun limite)
+
+
+def paper_year(p):
+    for v in (p.get("year"), p.get("date")):
+        m = re.search(r"(20\d{2})", str(v or ""))
+        if m:
+            return int(m.group(1))
+    return None
 
 
 def _short(text, n):
@@ -370,21 +387,22 @@ def passes_venue(p):
 
 
 def _tg_block(p):
-    parts = [f"▸ {p['title']}",
-             f"{p.get('id') or '—'} · {origine_str(p)}",
-             p.get("authors") or "—",
-             ""]
-    parts.append(_short(p.get("abstract"), TG_ABSTRACT_CHARS) or "(abstract non disponibile)")
+    title = html.escape(p["title"])
+    meta = html.escape(f"{p.get('id') or '—'} · {origine_str(p)}")
+    authors = html.escape(p.get("authors") or "—")
+    abstract = html.escape(
+        _short(p.get("abstract"), TG_ABSTRACT_CHARS) or "(abstract non disponibile)")
+    parts = [f"▸ <b>{title}</b>", meta, authors, "", abstract]
     links = []
     if p.get("paper"):
-        links.append(f"Paper: {p['paper']}")
+        links.append(f'<a href="{html.escape(p["paper"])}">Paper</a>')
     if p.get("project_page"):
-        links.append(f"Project: {p['project_page']}")
+        links.append(f'<a href="{html.escape(p["project_page"])}">Project</a>')
     if p.get("code"):
-        links.append(f"Code: {p['code']}")
+        links.append(f'<a href="{html.escape(p["code"])}">Code</a>')
     if links:
         parts.append("")
-        parts.append("   ".join(links))
+        parts.append(" · ".join(links))
     return "\n".join(parts)
 
 
@@ -394,15 +412,15 @@ def render_telegram(papers, days):
         by_venue.setdefault(venue_bucket(p.get("venue")), []).append(p)
 
     today = dt.date.today().isoformat()
-    idx = " · ".join(f"{v}: {len(by_venue[v])}"
-                     for v in sorted(by_venue, key=venue_sort_key))
-    blocks = [f"📡 3DGS Radar — {len(papers)} nuovi paper ({today})\n\n{idx}"]
+    order = venues_by_recency(by_venue)
+    idx = html.escape(" · ".join(f"{v}: {len(by_venue[v])}" for v in order))
+    blocks = [f"📡 <b>3DGS Radar — {len(papers)} nuovi paper ({today})</b>\n\n{idx}"]
 
     shown = 0
     truncated = 0
-    for venue in sorted(by_venue, key=venue_sort_key):
+    for venue in order:
         items = sorted(by_venue[venue], key=lambda x: x.get("date") or "", reverse=True)
-        blocks.append(f"—— {venue} ({len(items)}) ——")
+        blocks.append(f"—— <b>{html.escape(venue)} ({len(items)})</b> ——")
         for p in items:
             if shown >= 200:           # limite di sicurezza assoluto
                 truncated += 1
@@ -450,6 +468,10 @@ def main():
 
     new = merge_new(arxiv_p, awesome_p, state)
     print(f"Novità grezze: {len(new)}")
+
+    if MIN_YEAR:
+        new = [p for p in new if (paper_year(p) or MIN_YEAR) >= MIN_YEAR]
+        print(f"Dopo filtro anno (>= {MIN_YEAR}): {len(new)}")
 
     if new and not args.no_venue:
         print("Arricchimento venue via Semantic Scholar…")
