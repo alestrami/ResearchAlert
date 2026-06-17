@@ -137,6 +137,7 @@ def fetch_arxiv(days, max_results=200):
             "project_page": None,
             "code": None,
             "tags": [],
+            "abstract": " ".join(e.findtext("a:summary", "", ns).split()),
             "source": "arxiv",
             "venue": None,
         })
@@ -170,6 +171,7 @@ def fetch_awesome():
             "project_page": None if e.get("project_page") in (None, "None") else e.get("project_page"),
             "code": None if e.get("code") in (None, "None") else e.get("code"),
             "tags": tags or [],
+            "abstract": " ".join((e.get("abstract") or "").split()),
             "source": "awesome-3dgs",
             "venue": None,
         })
@@ -230,11 +232,15 @@ def merge_new(arxiv_p, awesome_p, state):
                 out[key]["code"] = p["code"]
             if not out[key].get("project_page") and p.get("project_page"):
                 out[key]["project_page"] = p["project_page"]
+            if not out[key].get("abstract") and p.get("abstract"):
+                out[key]["abstract"] = p["abstract"]
             continue
         out[key] = p
         if p.get("id"):
             batch_ids.add(p["id"])
-        batch_titles.add(norm_title(p["title"]))
+        nt = norm_title(p["title"])
+        if nt:
+            batch_titles.add(nt)
 
     state["seen_ids"] = sorted(seen_ids | batch_ids)
     state["seen_titles"] = sorted(seen_titles | batch_titles)
@@ -262,6 +268,17 @@ def venue_sort_key(name):
     return (1, name)
 
 
+def origine_str(p):
+    """Stringa 'origine' leggibile: venue+anno se nota, altrimenti preprint."""
+    v = p.get("venue")
+    year = p.get("year") or ""
+    if v:
+        bucket = venue_bucket(v)
+        label = bucket if bucket in VENUE_ORDER else v
+        return f"{label} {year}".strip()
+    return f"arXiv (preprint) · {p.get('date') or year}".strip(" ·")
+
+
 def render(papers, days):
     by_venue = {}
     for p in papers:
@@ -278,6 +295,11 @@ def render(papers, days):
         lines.append("_Nessun paper nuovo in questa finestra._")
         return "\n".join(lines)
 
+    # indice rapido in cima
+    for venue in sorted(by_venue, key=venue_sort_key):
+        lines.append(f"- {venue}: {len(by_venue[venue])}")
+    lines.append("")
+
     for venue in sorted(by_venue, key=venue_sort_key):
         items = sorted(by_venue[venue], key=lambda x: x.get("date") or "", reverse=True)
         lines.append(f"## {venue}  ({len(items)})")
@@ -290,13 +312,23 @@ def render(papers, days):
                 links.append(f"[project]({p['project_page']})")
             if p.get("code"):
                 links.append(f"[code]({p['code']})")
+            src = "novità su arXiv" if p["source"] == "arxiv" else "aggiunta a awesome-3dgs"
             tags = p.get("tags") or []
-            tagtxt = f" · _{', '.join(tags)}_" if tags else ""
-            src = "🆕arXiv" if p["source"] == "arxiv" else "📚awesome-3dgs"
-            meta = " · ".join(filter(None, [p.get("date"), " ".join(links) or None]))
-            lines.append(f"- **{p['title']}** ({src})")
-            lines.append(f"  {p.get('authors','')}")
-            lines.append(f"  {meta}{tagtxt}")
+            abstract = p.get("abstract") or "_(abstract non disponibile)_"
+
+            lines.append(f"### {p['title']}")
+            lines.append("")
+            lines.append(f"- **Codice:** `{p.get('id') or '—'}`")
+            lines.append(f"- **Autori:** {p.get('authors') or '—'}")
+            lines.append(f"- **Origine:** {origine_str(p)}  ·  _{src}_")
+            if tags:
+                lines.append(f"- **Tag:** {', '.join(tags)}")
+            if links:
+                lines.append(f"- **Link:** {' · '.join(links)}")
+            lines.append("")
+            lines.append(f"**Abstract.** {abstract}")
+            lines.append("")
+            lines.append("---")
             lines.append("")
     return "\n".join(lines)
 
