@@ -351,6 +351,7 @@ def main():
 
     new = merge_new(arxiv_p, awesome_p, state)
     print(f"Novità trovate: {len(new)}")
+    print(f"NEW_COUNT={len(new)}")  # riga ASCII per il workflow CI
 
     if new and not args.no_venue:
         print("Arricchimento venue via Semantic Scholar…")
