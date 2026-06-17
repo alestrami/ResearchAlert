@@ -334,6 +334,103 @@ def render(papers, days):
 
 
 # --------------------------------------------------------------------------
+# Rendering per Telegram: testo semplice, link "nudi" (auto-cliccabili),
+# spezzato in piu' messaggi sotto il limite, mai a meta' di un paper.
+# --------------------------------------------------------------------------
+TG_LIMIT = 3800          # margine sotto il limite reale di 4096 caratteri
+TG_MAX_MESSAGES = 15     # tetto anti-flood (utile dopo un reset dello stato)
+TG_ABSTRACT_CHARS = 300  # abstract accorciato nei messaggi Telegram (0 = intero)
+
+# Filtro venue (interruttore): "all" = tutto; "major" = solo venue importanti
+# (piu' i preprint, che altrimenti sparirebbero perche' non hanno ancora venue).
+VENUE_MODE = "all"
+MAJOR_VENUES = {"CVPR", "ICCV", "ECCV", "NeurIPS", "ICLR", "ICML",
+                "SIGGRAPH", "SIGGRAPH Asia"}
+INCLUDE_PREPRINTS = True
+
+
+def _short(text, n):
+    text = (text or "").strip()
+    if n <= 0 or len(text) <= n:
+        return text
+    cut = text[:n]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    if end > n * 0.5:
+        return cut[:end + 1]
+    return cut.rsplit(" ", 1)[0] + "…"
+
+
+def passes_venue(p):
+    if VENUE_MODE != "major":
+        return True
+    b = venue_bucket(p.get("venue"))
+    if b == "Preprint (arXiv)":
+        return INCLUDE_PREPRINTS
+    return b in MAJOR_VENUES
+
+
+def _tg_block(p):
+    parts = [f"▸ {p['title']}",
+             f"{p.get('id') or '—'} · {origine_str(p)}",
+             p.get("authors") or "—",
+             ""]
+    parts.append(_short(p.get("abstract"), TG_ABSTRACT_CHARS) or "(abstract non disponibile)")
+    links = []
+    if p.get("paper"):
+        links.append(f"Paper: {p['paper']}")
+    if p.get("project_page"):
+        links.append(f"Project: {p['project_page']}")
+    if p.get("code"):
+        links.append(f"Code: {p['code']}")
+    if links:
+        parts.append("")
+        parts.append("   ".join(links))
+    return "\n".join(parts)
+
+
+def render_telegram(papers, days):
+    by_venue = {}
+    for p in papers:
+        by_venue.setdefault(venue_bucket(p.get("venue")), []).append(p)
+
+    today = dt.date.today().isoformat()
+    idx = " · ".join(f"{v}: {len(by_venue[v])}"
+                     for v in sorted(by_venue, key=venue_sort_key))
+    blocks = [f"📡 3DGS Radar — {len(papers)} nuovi paper ({today})\n\n{idx}"]
+
+    shown = 0
+    truncated = 0
+    for venue in sorted(by_venue, key=venue_sort_key):
+        items = sorted(by_venue[venue], key=lambda x: x.get("date") or "", reverse=True)
+        blocks.append(f"—— {venue} ({len(items)}) ——")
+        for p in items:
+            if shown >= 200:           # limite di sicurezza assoluto
+                truncated += 1
+                continue
+            blocks.append(_tg_block(p))
+            shown += 1
+
+    # impacchetta i blocchi in messaggi sotto TG_LIMIT
+    messages, cur = [], ""
+    for b in blocks:
+        b = b[:TG_LIMIT]              # safety: un singolo blocco enorme viene tagliato
+        if cur and len(cur) + len(b) + 2 > TG_LIMIT:
+            messages.append(cur)
+            cur = b
+        else:
+            cur = f"{cur}\n\n{b}" if cur else b
+    if cur:
+        messages.append(cur)
+
+    if len(messages) > TG_MAX_MESSAGES:
+        extra = sum(m.count("▸ ") for m in messages[TG_MAX_MESSAGES:])
+        messages = messages[:TG_MAX_MESSAGES]
+        messages.append(f"… e altri ~{extra} paper non mostrati qui. "
+                        f"Report completo (con tutto) nel repository GitHub.")
+    return messages
+
+
+# --------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description="Report settimanale 3DGS / 3D generation")
     ap.add_argument("--days", type=int, default=7, help="finestra in giorni (default 7)")
@@ -342,6 +439,8 @@ def main():
     ap.add_argument("--no-venue", action="store_true", help="salta l'arricchimento venue (S2)")
     ap.add_argument("--no-arxiv", action="store_true", help="usa solo la lista awesome-3dgs")
     ap.add_argument("--no-awesome", action="store_true", help="usa solo arXiv")
+    ap.add_argument("--telegram-dir", default=None,
+                    help="se impostato, scrive i messaggi Telegram pronti in questa cartella")
     args = ap.parse_args()
 
     state = load_state(args.state)
@@ -350,16 +449,33 @@ def main():
     awesome_p = [] if args.no_awesome else _safe("awesome-3dgs", fetch_awesome)
 
     new = merge_new(arxiv_p, awesome_p, state)
-    print(f"Novità trovate: {len(new)}")
-    print(f"NEW_COUNT={len(new)}")  # riga ASCII per il workflow CI
+    print(f"Novità grezze: {len(new)}")
 
     if new and not args.no_venue:
         print("Arricchimento venue via Semantic Scholar…")
         enrich_venues(new)
 
+    if VENUE_MODE == "major":
+        new = [p for p in new if passes_venue(p)]
+        print(f"Dopo filtro venue ({VENUE_MODE}): {len(new)}")
+
+    print(f"NEW_COUNT={len(new)}")  # riga ASCII per il workflow CI
+
     report = render(new, args.days)
     with open(args.out, "w") as f:
         f.write(report)
+
+    if args.telegram_dir and new:
+        os.makedirs(args.telegram_dir, exist_ok=True)
+        for old in os.listdir(args.telegram_dir):
+            if old.startswith("msg_") and old.endswith(".txt"):
+                os.remove(os.path.join(args.telegram_dir, old))
+        msgs = render_telegram(new, args.days)
+        for i, m in enumerate(msgs, 1):
+            with open(os.path.join(args.telegram_dir, f"msg_{i:03d}.txt"), "w") as f:
+                f.write(m)
+        print(f"Messaggi Telegram scritti: {len(msgs)} in {args.telegram_dir}")
+
     save_state(args.state, state)
     print(f"Report scritto in: {args.out}")
     print(f"Stato aggiornato:  {args.state}")
