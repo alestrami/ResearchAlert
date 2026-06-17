@@ -5,7 +5,12 @@ on:
     # cron di GitHub e' in UTC e NON segue l'ora legale.
     # 07:00 UTC = 09:00 in Italia d'estate (CEST) / 08:00 d'inverno (CET).
     - cron: "0 7 * * 1"        # ogni lunedi'
-  workflow_dispatch:            # bottone "Run workflow" per lanciarlo a mano
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Semina: popola lo stato SENZA inviare su Telegram"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,7 +35,7 @@ jobs:
         run: |
           mkdir -p reports
           OUT="reports/3dgs-$(date +%F).md"
-          python gs_radar.py --days 8 --out "$OUT" --state gs_state.json | tee run.log
+          python gs_radar.py --days 8 --out "$OUT" --state gs_state.json --telegram-dir tg_msgs | tee run.log
           COUNT=$(grep -oE 'NEW_COUNT=[0-9]+' run.log | grep -oE '[0-9]+' | tail -1)
           echo "report=$OUT"        >> "$GITHUB_OUTPUT"
           echo "count=${COUNT:-0}"  >> "$GITHUB_OUTPUT"
@@ -47,21 +52,20 @@ jobs:
             git push
           fi
 
-      # Notifica Telegram, solo se ci sono novita' (count > 0).
-      # Servono due secret nel repo:
-      #   TG_BOT_TOKEN  -> il token dato da @BotFather
-      #   TG_CHAT_ID    -> il tuo chat ID (da @userinfobot)
+      # Telegram: salta se non ci sono novita' OPPURE se e' un giro di semina.
       - name: Telegram notify
-        if: steps.radar.outputs.count != '0'
+        if: steps.radar.outputs.count != '0' && github.event.inputs.seed != 'true'
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID:   ${{ secrets.TG_CHAT_ID }}
-          COUNT:        ${{ steps.radar.outputs.count }}
-          REPORT:       ${{ steps.radar.outputs.report }}
         run: |
-          CAPTION="📡 3DGS Radar — ${COUNT} nuovi paper questa settimana ($(date +%F)). Report completo in allegato."
-          curl -sS --fail \
-            -F chat_id="${TG_CHAT_ID}" \
-            -F document=@"${REPORT}" \
-            -F caption="${CAPTION}" \
-            "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument"
+          shopt -s nullglob
+          for f in $(ls tg_msgs/msg_*.txt | sort); do
+            curl -sS --fail \
+              --data-urlencode "text=$(cat "$f")" \
+              -d chat_id="${TG_CHAT_ID}" \
+              -d disable_web_page_preview=true \
+              "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" > /dev/null
+            sleep 0.6
+          done
+          echo "Messaggi inviati."
