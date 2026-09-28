@@ -835,7 +835,8 @@
     "2609.04381",
     "2609.05127",
     "2609.05255",
-    "2609.05416"
+    "2609.05416",
+    "2609.25633"
   ],
   "seen_titles": [
     "2d gaussian splatting for geometrically accurate radiance fields",
@@ -1495,6 +1496,7 @@
     "rmavatar photorealistic human avatar reconstruction from monocular video based on rectified mesh embedded gaussians",
     "road reciprocal objective alignment of discriminative semantics for 3d shape generation",
     "robust and efficient monocular 3d gaussian slam for kilometer scale outdoor scenes",
+    "robust estimator agnostic dynamic 3dgs compression",
     "robust gaussian splatting",
     "roge novel view synthesis via end to end implicit reconstruction and generation",
     "rogs adaptive meshgrid gaussian for large scale road surface mapping",
